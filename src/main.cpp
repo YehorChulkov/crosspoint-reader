@@ -116,6 +116,18 @@ unsigned long t2 = 0;
 RTC_NOINIT_ATTR uint32_t silentRebootMagic;
 RTC_NOINIT_ATTR uint32_t silentRebootTarget;
 constexpr uint32_t SILENT_REBOOT_MAGIC = 0xC1EAB007;
+
+// BLE HID host crash-loop guard. NimBLE init runs shortly after boot; if it
+// panics, the panic-triggered reset preserves this RTC_NOINIT counter (a
+// plugged-in / battery-backed crash loop is a reset, not a full power-off), so
+// after a couple of failed attempts we skip BLE entirely and the device boots
+// normally — the feature auto-disables instead of bricking the device. A clean
+// full power-off (battery dead + unplugged) clears RTC and re-arms BLE.
+RTC_NOINIT_ATTR uint32_t bleGuardMagic;
+RTC_NOINIT_ATTR uint32_t bleBootAttempts;
+constexpr uint32_t BLE_GUARD_MAGIC = 0xB1E5A7E0;
+constexpr uint32_t BLE_MAX_BOOT_ATTEMPTS = 2;
+static bool g_bleAllowed = false;  // decided in setup(), consumed in loop()
 constexpr uint32_t SILENT_REBOOT_TARGET_HOME = 0;
 constexpr uint32_t SILENT_REBOOT_TARGET_READER = 1;
 
@@ -354,16 +366,24 @@ void setup() {
   UITheme::getInstance().reload();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
 
-  // --- R500 BLE presenter / BLE HID host (PoC) ------------------------------
-  // Init the NimBLE central + Just-Works bonding and load any saved pairing.
-  // begin() must run at full CPU frequency (controller init) — it does here in
-  // setup(). Once bonded, poll() (in loop()) drives auto-reconnect; if nothing
-  // is bonded yet, serviceBleRemote() scans and auto-bonds the first HID
-  // peripheral it sees (enough for a proof-of-concept — no pairing UI).
-  if (BleHid.begin("CrossPoint")) {
-    LOG_INF("BLE", "HID host started; %d bonded device(s)", BleHid.pairedCount());
-  } else {
-    LOG_ERR("BLE", "HID host failed to start (BLE disabled or init error)");
+  // --- R500 BLE presenter / BLE HID host (hardened PoC) ---------------------
+  // The first hardware test crash-looped in NimBLE init at boot and bricked the
+  // device (BLE init ran here in setup, BEFORE the display/UI was even up). Two
+  // changes prevent that recurring:
+  //   1) begin() is DEFERRED to loop() — it never runs before the first UI draw,
+  //      so a BLE fault can't take down the boot before the user sees a screen.
+  //   2) an RTC crash-loop guard: on a cold boot the RTC magic is garbage, so
+  //      seed it; if a prior boot bumped bleBootAttempts past the limit without
+  //      clearing it (BLE init panicked before running stably), skip BLE this
+  //      boot so the device comes up normally. begin() is invoked in loop().
+  if (bleGuardMagic != BLE_GUARD_MAGIC) {
+    bleGuardMagic = BLE_GUARD_MAGIC;
+    bleBootAttempts = 0;
+  }
+  g_bleAllowed = (bleBootAttempts < BLE_MAX_BOOT_ATTEMPTS);
+  if (!g_bleAllowed) {
+    LOG_ERR("BLE", "Safe mode: skipping BLE init after %lu failed boot attempt(s)",
+            (unsigned long)bleBootAttempts);
   }
 
   const auto wakeupReason = gpio.getWakeupReason();
@@ -570,11 +590,43 @@ void loop() {
   gpio.update();
   halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
 
-  // Service the BLE presenter each frame: clear last frame's virtual edges, pump
-  // the host, and inject this frame's remote key(s). Done before the sleep and
-  // activity checks below so a remote page-turn counts as user activity.
-  mappedInputManager.clearVirtualInput();
-  const bool bleKeyThisFrame = serviceBleRemote();
+  // --- R500 BLE presenter: deferred, guarded init + per-frame service --------
+  // begin() is deferred here (never in setup) so it runs only after the first UI
+  // is up — a BLE init fault can't brick the boot. The RTC crash-guard is bumped
+  // BEFORE the risky begin() and cleared only after BLE has run for a few seconds
+  // without crashing, so a panic in init self-heals within a couple of boots.
+  static bool bleInitDone = false;
+  static bool bleReady = false;
+  static bool bleGuardCleared = false;
+  static uint32_t firstLoopMs = 0;
+  static uint32_t bleReadyAtMs = 0;
+  if (firstLoopMs == 0) firstLoopMs = millis();
+
+  if (g_bleAllowed && !bleInitDone && millis() - firstLoopMs > 1500) {
+    bleInitDone = true;
+    bleBootAttempts++;  // persist the attempt BEFORE the risky call (RTC survives a panic-reset)
+    bleReady = BleHid.begin("CrossPoint");
+    bleReadyAtMs = millis();
+    if (bleReady) {
+      LOG_INF("BLE", "HID host started; %d bonded device(s)", BleHid.pairedCount());
+    } else {
+      LOG_ERR("BLE", "HID host failed to start (init returned false)");
+    }
+  }
+
+  bool bleKeyThisFrame = false;
+  if (bleReady) {
+    // Clear last frame's virtual edges, pump the host, and inject this frame's
+    // remote key(s) — before the sleep/activity checks so a turn counts as activity.
+    mappedInputManager.clearVirtualInput();
+    bleKeyThisFrame = serviceBleRemote();
+    // Once BLE has run without crashing for a few seconds, declare the boot
+    // healthy and reset the crash-guard so future boots start fresh.
+    if (!bleGuardCleared && millis() - bleReadyAtMs > 5000) {
+      bleGuardCleared = true;
+      bleBootAttempts = 0;
+    }
+  }
 
   renderer.setFadingFix(SETTINGS.fadingFix);
 
