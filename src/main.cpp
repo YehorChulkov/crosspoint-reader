@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <BleKeyboardHost.h>
 #include <Epub.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
@@ -353,6 +354,18 @@ void setup() {
   UITheme::getInstance().reload();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
 
+  // --- R500 BLE presenter / BLE HID host (PoC) ------------------------------
+  // Init the NimBLE central + Just-Works bonding and load any saved pairing.
+  // begin() must run at full CPU frequency (controller init) — it does here in
+  // setup(). Once bonded, poll() (in loop()) drives auto-reconnect; if nothing
+  // is bonded yet, serviceBleRemote() scans and auto-bonds the first HID
+  // peripheral it sees (enough for a proof-of-concept — no pairing UI).
+  if (BleHid.begin("CrossPoint")) {
+    LOG_INF("BLE", "HID host started; %d bonded device(s)", BleHid.pairedCount());
+  } else {
+    LOG_ERR("BLE", "HID host failed to start (BLE disabled or init error)");
+  }
+
   const auto wakeupReason = gpio.getWakeupReason();
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
@@ -480,6 +493,75 @@ void setup() {
   allowSleepAt = millis() + 2000;
 }
 
+namespace {
+
+// PoC BLE remote service: pump the HID host, auto-bond the first HID peripheral
+// when nothing is saved, and translate incoming keys into one-frame virtual
+// button edges (page turns + minimal nav). Returns true when a remote key was
+// received this frame so the caller can treat it as user activity. Every
+// received usage is logged so the R500's exact key codes can be confirmed on
+// real hardware.
+bool serviceBleRemote() {
+  BleHid.poll();  // auto-reconnect + key auto-repeat
+
+  // Auto-pairing (PoC): only while idle and with no saved bond. connect()
+  // validates the HID service and fails cleanly on a non-HID device, so bonding
+  // the first HID advertiser is safe — a wrong guess just disconnects + rescans.
+  // If a presenter never shows d.hid at scan time, widen this filter or build
+  // with -DFREEINK_BLE_HID_SHOW_UNNAMED_DEVICES=1 during bring-up.
+  if (!BleHid.isConnected() && !BleHid.isConnecting() && BleHid.pairedCount() == 0) {
+    if (!BleHid.isScanning()) {
+      BleHid.startScan(6000);
+    } else {
+      for (uint8_t i = 0; i < BleHid.deviceCount(); i++) {
+        const auto& d = BleHid.device(i);
+        if (d.connectable && d.hid) {
+          LOG_INF("BLE", "Auto-bonding HID device '%s' [%s] (rssi=%d)", d.name, d.addr, d.rssi);
+          BleHid.connect(d.addr);
+          break;
+        }
+      }
+    }
+  }
+
+  // Drain translated keys → virtual page-turn / nav edges. Inject BOTH a press
+  // and a release for the same frame so detectPageTurn() fires under either
+  // longPressButtonBehavior (press-edge vs release-edge) setting. next = PageDown
+  // OR Right; prev = PageUp OR Left — covers the R500 whichever it emits.
+  bool gotKey = false;
+  freeink::KeyEvent ev;
+  while (BleHid.popKey(ev)) {
+    gotKey = true;
+    LOG_INF("BLE", "key: usage=0x%02X mods=0x%02X ch=%d special=%d", ev.keycode, ev.mods, (int)ev.ch,
+            (int)ev.special);
+    switch (ev.special) {
+      case freeink::SpecialKey::PageDown:
+      case freeink::SpecialKey::Right:
+        mappedInputManager.injectVirtualPress(MappedInputManager::Button::PageForward);
+        mappedInputManager.injectVirtualRelease(MappedInputManager::Button::PageForward);
+        break;
+      case freeink::SpecialKey::PageUp:
+      case freeink::SpecialKey::Left:
+        mappedInputManager.injectVirtualPress(MappedInputManager::Button::PageBack);
+        mappedInputManager.injectVirtualRelease(MappedInputManager::Button::PageBack);
+        break;
+      case freeink::SpecialKey::Enter:
+        mappedInputManager.injectVirtualPress(MappedInputManager::Button::Confirm);
+        mappedInputManager.injectVirtualRelease(MappedInputManager::Button::Confirm);
+        break;
+      case freeink::SpecialKey::Escape:
+        mappedInputManager.injectVirtualPress(MappedInputManager::Button::Back);
+        mappedInputManager.injectVirtualRelease(MappedInputManager::Button::Back);
+        break;
+      default:
+        break;
+    }
+  }
+  return gotKey;
+}
+
+}  // namespace
+
 void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
@@ -487,6 +569,12 @@ void loop() {
 
   gpio.update();
   halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
+
+  // Service the BLE presenter each frame: clear last frame's virtual edges, pump
+  // the host, and inject this frame's remote key(s). Done before the sleep and
+  // activity checks below so a remote page-turn counts as user activity.
+  mappedInputManager.clearVirtualInput();
+  const bool bleKeyThisFrame = serviceBleRemote();
 
   renderer.setFadingFix(SETTINGS.fadingFix);
 
@@ -516,7 +604,7 @@ void loop() {
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
   if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || halTiltSensor.hadActivity() ||
-      activityManager.preventAutoSleep()) {
+      activityManager.preventAutoSleep() || bleKeyThisFrame) {
     lastActivityTime = millis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
   }
@@ -546,7 +634,11 @@ void loop() {
   }
 
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
-  if (sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
+  // Keep-awake while a BLE remote is connected: deep sleep powers down the BLE
+  // controller, so a paired presenter otherwise can't wake the device or turn
+  // pages. Suppressed ONLY while actually connected — no-remote sleep behavior
+  // is unchanged, and the manual power-button sleep below is still allowed.
+  if (sleepTimeoutMs > 0 && !BleHid.isConnected() && millis() - lastActivityTime >= sleepTimeoutMs) {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
     enterDeepSleep(true);
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start

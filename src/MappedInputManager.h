@@ -34,7 +34,23 @@ class MappedInputManager {
   // so portrait UI (home, settings) never swaps while the reader and its menus do.
   [[nodiscard]] bool isNavDirectionSwapped() const;
 
+  // --- Virtual input overlay (BLE remote / external input sources) -----------
+  // A one-frame overlay: a virtual press/release makes wasPressed()/wasReleased()
+  // report a logical button exactly like a physical edge for the current frame.
+  // The main loop calls clearVirtualInput() once per iteration (before injecting
+  // this frame's BLE events), so the overlay never leaks across frames.
+  void injectVirtualPress(Button button) { virtualPressed_ |= buttonBit(button); }
+  void injectVirtualRelease(Button button) { virtualReleased_ |= buttonBit(button); }
+  void clearVirtualInput() {
+    virtualPressed_ = 0;
+    virtualReleased_ = 0;
+  }
+  [[nodiscard]] bool hadVirtualInput() const { return virtualPressed_ != 0 || virtualReleased_ != 0; }
+
  private:
+  // Named buttonBit (not "bit") to avoid Arduino.h's `#define bit(b) (1UL<<(b))` macro.
+  static constexpr uint16_t buttonBit(Button b) { return static_cast<uint16_t>(1u << static_cast<uint8_t>(b)); }
+
   HalGPIO& gpio;
   // Logical-to-physical button mapping depends on what the user is actually looking at: when the
   // screen is rendered rotated, the directional buttons must flip to match. The renderer is the only
@@ -42,6 +58,11 @@ class MappedInputManager {
   // read it here instead of CrossPointSettings.orientation, which is just the persisted reader
   // preference and stays "rotated" even while portrait UI like home/settings is on screen.
   const GfxRenderer& renderer;
+
+  // One-frame virtual edges keyed by (1 << Button). OR'd into wasPressed()/
+  // wasReleased() so injected input is indistinguishable from a physical edge.
+  uint16_t virtualPressed_ = 0;
+  uint16_t virtualReleased_ = 0;
 
   bool mapButton(Button button, bool (HalGPIO::*fn)(uint8_t) const) const;
 };
