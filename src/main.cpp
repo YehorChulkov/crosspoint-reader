@@ -128,6 +128,17 @@ RTC_NOINIT_ATTR uint32_t bleBootAttempts;
 constexpr uint32_t BLE_GUARD_MAGIC = 0xB1E5A7E0;
 constexpr uint32_t BLE_MAX_BOOT_ATTEMPTS = 2;
 static bool g_bleAllowed = false;  // decided in setup(), consumed in loop()
+
+// A deliberate shutdown/restart proves this boot did NOT crash: reset the BLE
+// crash counter so ordinary short sessions can't be mis-counted as failed BLE
+// boots. Without this, any boot shorter than the 130 s healthy-clear window
+// that ends in a power-button sleep, a 1-2 min auto-sleep, or a WiFi-activity
+// silentRestart() leaves the pre-begin() attempt bump standing — two such
+// clean boots in a row and BLE silently safe-modes with zero crashes.
+// (ESP.restart() ALWAYS preserves RTC_NOINIT, and deep sleep preserves it when
+// USB-powered; only a battery deep sleep cuts power via the GPIO13 latch.)
+// Panic paths never execute this, so genuine crash-loops still hit the limit.
+static void bleGuardNoteCleanShutdown() { bleBootAttempts = 0; }
 constexpr uint32_t SILENT_REBOOT_TARGET_HOME = 0;
 constexpr uint32_t SILENT_REBOOT_TARGET_READER = 1;
 
@@ -159,6 +170,7 @@ void silentRestart() {
   // book, looking like a trampoline back to the reader they just exited.
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   delay(50);
+  bleGuardNoteCleanShutdown();  // deliberate reboot, not a crash — don't count it
   ESP.restart();
 }
 
@@ -169,6 +181,7 @@ void silentRestartToReader() {
   LOG_DBG("MAIN", "Silent restart (target=reader)");
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   delay(50);
+  bleGuardNoteCleanShutdown();  // deliberate reboot, not a crash — don't count it
   ESP.restart();
 }
 
@@ -278,6 +291,12 @@ void enterDeepSleep(bool fromTimeout = false) {
   halTiltSensor.deepSleep();
   display.deepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
+
+  // Last thing before sleeping (all the crash-capable teardown above is done):
+  // a user-initiated / timeout sleep is a healthy end of boot, so the BLE
+  // crash-guard must not carry this boot's attempt into the next wake (RTC
+  // survives deep sleep on USB power; on battery the latch clears it anyway).
+  bleGuardNoteCleanShutdown();
 
   powerManager.startDeepSleep(gpio);
 }
