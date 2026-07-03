@@ -14,6 +14,7 @@
 #include "XtcReaderActivity.h"
 #include "activities/util/BmpViewerActivity.h"
 #include "activities/util/FullScreenMessageActivity.h"
+#include "util/BleRadioRelief.h"
 
 bool ReaderActivity::isXtcFile(const std::string& path) { return FsHelpers::hasXtcExtension(path); }
 
@@ -35,6 +36,8 @@ std::unique_ptr<Epub> ReaderActivity::loadEpub(const std::string& path) {
     LOG_ERR("READER", "Failed to allocate EPUB object");
     return nullptr;
   }
+  // Free the BLE stack's RAM for the ~64 KB CSS parse in load() (see BleRadioRelief).
+  BleRadioRelief bleRelief;
   if (epub->load(true, SETTINGS.embeddedStyle == 0)) {
     return epub;
   }
@@ -54,6 +57,7 @@ std::unique_ptr<Xtc> ReaderActivity::loadXtc(const std::string& path) {
     LOG_ERR("READER", "Failed to allocate XTC object");
     return nullptr;
   }
+  BleRadioRelief bleRelief;  // free BLE RAM for the decompress in load()
   if (xtc->load()) {
     return xtc;
   }
@@ -73,6 +77,7 @@ std::unique_ptr<Txt> ReaderActivity::loadTxt(const std::string& path) {
     LOG_ERR("READER", "Failed to allocate TXT object");
     return nullptr;
   }
+  BleRadioRelief bleRelief;  // free BLE RAM for the decompress in load()
   if (txt->load()) {
     return txt;
   }

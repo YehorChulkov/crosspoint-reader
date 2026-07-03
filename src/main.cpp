@@ -32,6 +32,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
+#include "util/BleRadioRelief.h"
 #include "util/ButtonNavigator.h"
 #include "util/ScreenshotUtil.h"
 
@@ -632,6 +633,20 @@ void loop() {
     } else {
       LOG_ERR("BLE", "HID host failed to start (init returned false)");
     }
+  }
+
+  // Bring BLE back after a reader chapter build released it for heap relief (see
+  // BleRadioRelief). Runs here — main-loop context, full CPU freq — because the
+  // controller can't tolerate begin() during a frequency change. NOT counted as
+  // a boot attempt (bleBootAttempts): this is a post-boot re-init of an already-
+  // proven-good stack, so a chapter load can't erode the crash-guard budget; a
+  // genuine init crash-loop is still caught by the boot-time begin() below.
+  if (bleInitDone && BleRadioRelief::reinitPending() && !BleHid.isRunning()) {
+    BleRadioRelief::clearReinitPending();
+    powerManager.setPowerSaving(false);
+    bleReady = BleHid.begin("CrossPoint");
+    LOG_INF("BLE", bleReady ? "BLE stack restored after chapter-build heap relief"
+                            : "BLE restore FAILED after heap relief");
   }
 
   bool bleKeyThisFrame = false;
