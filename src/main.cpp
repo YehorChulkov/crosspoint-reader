@@ -604,6 +604,7 @@ void loop() {
 
   if (g_bleAllowed && !bleInitDone && millis() - firstLoopMs > 1500) {
     bleInitDone = true;
+    powerManager.setPowerSaving(false);  // controller init needs full CPU/APB frequency
     bleBootAttempts++;  // persist the attempt BEFORE the risky call (RTC survives a panic-reset)
     bleReady = BleHid.begin("CrossPoint");
     bleReadyAtMs = millis();
@@ -620,11 +621,15 @@ void loop() {
     // remote key(s) — before the sleep/activity checks so a turn counts as activity.
     mappedInputManager.clearVirtualInput();
     bleKeyThisFrame = serviceBleRemote();
-    // Once BLE has run without crashing for a few seconds, declare the boot
-    // healthy and reset the crash-guard so future boots start fresh.
-    if (!bleGuardCleared && millis() - bleReadyAtMs > 5000) {
+    // Crash-loop safety: only declare the boot healthy (and reset the crash-guard)
+    // once BLE has actually PROVEN itself — a real remote key press, or a long
+    // uninterrupted run past the observed connect-crash window (~113 s). Clearing
+    // too early (the old 5 s) let a connection-time crash reboot with a fresh
+    // counter and loop forever; now two crashing boots -> BLE-disabled safe mode.
+    if (!bleGuardCleared && (bleKeyThisFrame || millis() - bleReadyAtMs > 130000)) {
       bleGuardCleared = true;
       bleBootAttempts = 0;
+      LOG_INF("BLE", "Session healthy — crash-guard cleared");
     }
   }
 
@@ -751,6 +756,17 @@ void loop() {
   if (activityManager.skipLoopDelay()) {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
+  } else if (bleReady) {
+    // ROOT-CAUSE FIX for the connect-time crash: the ESP32-C3 BLE controller
+    // cannot tolerate a CPU/APB frequency change while it is active (this build
+    // has CONFIG_PM_ENABLE off, so there's no PM lock to hold the clock). The
+    // idle downclock below (setCpuFrequencyMhz) was desyncing the controller,
+    // which then wedged in r_rwble_hw_disable on an HCI reset -> interrupt-WDT
+    // panic. Hold full frequency for as long as the BLE controller is up. Costs
+    // battery (no idle downclock during a live remote session) — inherent without
+    // the PM framework; that's the M-version light-sleep path.
+    powerManager.setPowerSaving(false);
+    delay(10);
   } else {
     if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
