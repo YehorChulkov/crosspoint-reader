@@ -634,10 +634,21 @@ void loop() {
   }
 
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
-  // Keep-awake while a BLE remote is connected: deep sleep powers down the BLE
-  // controller, so a paired presenter otherwise can't wake the device or turn
-  // pages. Suppressed ONLY while actually connected — no-remote sleep behavior
-  // is unchanged, and the manual power-button sleep below is still allowed.
+  // --- Sleep policy while a BLE remote is connected -------------------------
+  // TARGET (Yehor's real feature, M-version): on timeout enter LIGHT sleep with
+  // the BLE radio kept alive and wake the CPU on an incoming HID report, so a
+  // remote press wakes the device straight from sleep. That needs the IDF power-
+  // management path (CONFIG_PM_ENABLE + CONFIG_FREERTOS_USE_TICKLESS_IDLE) plus a
+  // low-power clock that survives light sleep — both are compiled OUT of the
+  // precompiled Arduino-ESP32 libs (verified: CONFIG_PM_ENABLE is not set), and
+  // this C3 has no external 32 kHz crystal (CONFIG_RTC_CLK_SRC_INT_RC). Enabling
+  // it requires rebuilding the framework from source — out of scope for the PoC.
+  //
+  // POC FALLBACK (shipped here): while a remote is CONNECTED, just suppress deep
+  // sleep so the device stays awake and the remote keeps working — enough to
+  // validate the R500 handshake + key codes. Higher drain (see battery note),
+  // gated ONLY on an active connection: with no remote, sleep is exactly as
+  // before, and the manual power-button sleep below is still allowed.
   if (sleepTimeoutMs > 0 && !BleHid.isConnected() && millis() - lastActivityTime >= sleepTimeoutMs) {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
     enterDeepSleep(true);
