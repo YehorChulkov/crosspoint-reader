@@ -402,29 +402,23 @@ void EpubReaderActivity::loop() {
     return;
   }
 
-  // Front side buttons control font size while reading. They no longer turn pages
-  // here (paging stays on the dedicated side Up/Down buttons); a plain press —
-  // no long-press — steps the size. Physical-left decreases, physical-right
-  // increases. Mirror detectPageTurn's front-button orientation swap so "left"
-  // stays the user's physical-left button when the screen is rendered rotated.
-  {
-    const bool swapFront = mappedInput.isNavDirectionSwapped();
-    const auto decreaseBtn = swapFront ? MappedInputManager::Button::Right : MappedInputManager::Button::Left;
-    const auto increaseBtn = swapFront ? MappedInputManager::Button::Left : MappedInputManager::Button::Right;
-    if (mappedInput.wasPressed(decreaseBtn)) {
-      adjustFontSize(-1);
-      return;
-    }
-    if (mappedInput.wasPressed(increaseBtn)) {
-      adjustFontSize(1);
-      return;
-    }
+  // The wide buttons on the bottom edge (logical Up/Down) control font size while
+  // reading. A plain press steps the size: the physical-left button decreases, the
+  // physical-right increases. Paging moves to the front Left/Right buttons below.
+  if (mappedInput.wasPressed(MappedInputManager::Button::Up)) {
+    adjustFontSize(-1);
+    return;
+  }
+  if (mappedInput.wasPressed(MappedInputManager::Button::Down)) {
+    adjustFontSize(1);
+    return;
   }
 
-  // Front Left/Right excluded from paging (includeFrontLeftRight=false) — they are
-  // font-size controls above; the side Up/Down buttons still page.
+  // Font lives on the Up/Down (bottom-edge) buttons above, so they are excluded
+  // from paging here (includeSidePagers=false); the front Left/Right buttons do
+  // the page turns (includeFrontLeftRight=true). Tilt and power-turn still work.
   const auto [prevTriggered, nextTriggered, fromTilt] =
-      ReaderUtils::detectPageTurn(mappedInput, /*includeFrontLeftRight=*/false);
+      ReaderUtils::detectPageTurn(mappedInput, /*includeFrontLeftRight=*/true, /*includeSidePagers=*/false);
   if (!prevTriggered && !nextTriggered) {
     return;
   }

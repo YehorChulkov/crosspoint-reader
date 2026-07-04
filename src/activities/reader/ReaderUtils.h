@@ -44,7 +44,8 @@ struct PageTurnResult {
 // — the historical behavior, kept for the TXT/XTC readers. The EPUB reader passes
 // false because it repurposes the front Left/Right buttons for font-size control;
 // paging there stays on the side Up/Down buttons (plus tilt / power-turn).
-inline PageTurnResult detectPageTurn(const MappedInputManager& input, bool includeFrontLeftRight = true) {
+inline PageTurnResult detectPageTurn(const MappedInputManager& input, bool includeFrontLeftRight = true,
+                                     bool includeSidePagers = true) {
   const bool usePress = SETTINGS.longPressButtonBehavior == SETTINGS.OFF;
   const bool tiltNext = SETTINGS.tiltPageTurn && halTiltSensor.wasTiltedForward();
   const bool tiltPrev = SETTINGS.tiltPageTurn && halTiltSensor.wasTiltedBack();
@@ -55,14 +56,23 @@ inline PageTurnResult detectPageTurn(const MappedInputManager& input, bool inclu
       includeFrontLeftRight && (usePress ? input.wasPressed(prevButton) : input.wasReleased(prevButton));
   const bool frontNext =
       includeFrontLeftRight && (usePress ? input.wasPressed(nextButton) : input.wasReleased(nextButton));
-  const bool prev = tiltPrev || frontPrev ||
-                    (usePress ? input.wasPressed(MappedInputManager::Button::PageBack)
-                              : input.wasReleased(MappedInputManager::Button::PageBack));
+  // includeSidePagers gates the PHYSICAL PageBack/PageForward buttons — the EPUB
+  // reader passes false because those physical buttons are repurposed for font
+  // size there. But the BLE remote's page keys arrive as VIRTUAL PageBack/
+  // PageForward presses and must ALWAYS turn pages (the remote is a pure page-
+  // turner, never a font control), so they are OR'd in unconditionally.
+  const bool sidePrev =
+      (includeSidePagers && (usePress ? input.wasPressed(MappedInputManager::Button::PageBack)
+                                      : input.wasReleased(MappedInputManager::Button::PageBack))) ||
+      input.wasVirtuallyPressed(MappedInputManager::Button::PageBack);
+  const bool sideNext =
+      (includeSidePagers && (usePress ? input.wasPressed(MappedInputManager::Button::PageForward)
+                                      : input.wasReleased(MappedInputManager::Button::PageForward))) ||
+      input.wasVirtuallyPressed(MappedInputManager::Button::PageForward);
+  const bool prev = tiltPrev || frontPrev || sidePrev;
   const bool powerTurn = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN &&
                          input.wasReleased(MappedInputManager::Button::Power);
-  const bool next = tiltNext || powerTurn || frontNext ||
-                    (usePress ? input.wasPressed(MappedInputManager::Button::PageForward)
-                              : input.wasReleased(MappedInputManager::Button::PageForward));
+  const bool next = tiltNext || powerTurn || frontNext || sideNext;
   return {prev, next, tiltPrev || tiltNext};
 }
 

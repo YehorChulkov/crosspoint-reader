@@ -46,6 +46,11 @@ class MappedInputManager {
     virtualReleased_ = 0;
   }
   [[nodiscard]] bool hadVirtualInput() const { return virtualPressed_ != 0 || virtualReleased_ != 0; }
+  // True only for a VIRTUAL (injected, e.g. BLE remote) press this frame, ignoring
+  // physical edges — lets a consumer route remote input differently from the
+  // physical button that maps to the same logical Button (the EPUB reader repurposes
+  // the physical Up/Down for font, but the remote's PageBack/PageForward must page).
+  [[nodiscard]] bool wasVirtuallyPressed(Button button) const { return (virtualPressed_ & buttonBit(button)) != 0; }
 
  private:
   // Named buttonBit (not "bit") to avoid Arduino.h's `#define bit(b) (1UL<<(b))` macro.
