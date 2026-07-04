@@ -542,27 +542,12 @@ namespace {
 // received usage is logged so the R500's exact key codes can be confirmed on
 // real hardware.
 bool serviceBleRemote() {
-  BleHid.poll();  // auto-reconnect + key auto-repeat
+  BleHid.poll();  // auto-reconnect to a bonded remote + stale-key release
 
-  // Auto-pairing (PoC): only while idle and with no saved bond. connect()
-  // validates the HID service and fails cleanly on a non-HID device, so bonding
-  // the first HID advertiser is safe — a wrong guess just disconnects + rescans.
-  // If a presenter never shows d.hid at scan time, widen this filter or build
-  // with -DFREEINK_BLE_HID_SHOW_UNNAMED_DEVICES=1 during bring-up.
-  if (!BleHid.isConnected() && !BleHid.isConnecting() && BleHid.pairedCount() == 0) {
-    if (!BleHid.isScanning()) {
-      BleHid.startScan(6000);
-    } else {
-      for (uint8_t i = 0; i < BleHid.deviceCount(); i++) {
-        const auto& d = BleHid.device(i);
-        if (d.connectable && d.hid) {
-          LOG_INF("BLE", "Auto-bonding HID device '%s' [%s] (rssi=%d)", d.name, d.addr, d.rssi);
-          BleHid.connect(d.addr);
-          break;
-        }
-      }
-    }
-  }
+  // NOTE: no auto-bond here. Pairing is explicit only — the Settings > Bluetooth
+  // Remote screen (BleRemoteActivity) opens a bounded scan window and is the sole
+  // place a new remote is bonded. Outside that window nothing is ever bonded;
+  // BleHid.poll() above still auto-RECONNECTS to an already-bonded remote.
 
   // Drain translated keys → virtual page-turn / nav edges. Inject BOTH a press
   // and a release for the same frame so detectPageTurn() fires under either
