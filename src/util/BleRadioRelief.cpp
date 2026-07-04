@@ -12,18 +12,15 @@ bool s_reinitPending = false;
 }  // namespace
 
 BleRadioRelief::BleRadioRelief() {
-  // Only act when the stack is actually resident. isRunning() is false in safe
-  // mode, when BLE is off, before the deferred init, and in non-BLE builds
-  // (the capability-off stub returns false), so those all no-op cleanly.
-  if (!BleHid.isRunning()) return;
-
-  // end() tears down the controller and MUST run at full CPU/APB frequency, for
-  // the same reason begin() does (a frequency change with the radio live wedges
-  // the controller — the connect-time crash root cause).
-  powerManager.setPowerSaving(false);
-  LOG_INF("BLE", "Releasing BLE stack (~30-40KB) for heap-heavy build");
-  BleHid.end();
-  released_ = true;
+  // NEUTRALISED 2026-07-04: on real hardware, tearing the stack down with
+  // BleHid.end() from the book-open call-stack crashes (an active R500 link is
+  // auto-reconnected by poll(), so end() runs against a live connection). Two
+  // such crashes tripped the crash-guard into BLE-safe-mode. Until the NimBLE
+  // teardown is root-caused (needs the SD /crash_report.txt backtrace), the
+  // relief is a no-op: BLE stays resident for the whole session, exactly like
+  // the working PoC (b0a6488). Trade-off returns — a very heavy EPUB may drop
+  // CSS/images under heap pressure — but that degrades gracefully, no crash.
+  released_ = false;
 }
 
 BleRadioRelief::~BleRadioRelief() {
