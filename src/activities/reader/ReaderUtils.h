@@ -39,23 +39,30 @@ struct PageTurnResult {
   bool fromTilt;
 };
 
-inline PageTurnResult detectPageTurn(const MappedInputManager& input) {
+// includeFrontLeftRight: when true (default) the front Left/Right buttons also
+// turn pages, alongside the dedicated side Up/Down (PageBack/PageForward) buttons
+// — the historical behavior, kept for the TXT/XTC readers. The EPUB reader passes
+// false because it repurposes the front Left/Right buttons for font-size control;
+// paging there stays on the side Up/Down buttons (plus tilt / power-turn).
+inline PageTurnResult detectPageTurn(const MappedInputManager& input, bool includeFrontLeftRight = true) {
   const bool usePress = SETTINGS.longPressButtonBehavior == SETTINGS.OFF;
   const bool tiltNext = SETTINGS.tiltPageTurn && halTiltSensor.wasTiltedForward();
   const bool tiltPrev = SETTINGS.tiltPageTurn && halTiltSensor.wasTiltedBack();
   const bool swapFront = input.isNavDirectionSwapped();
   const auto prevButton = swapFront ? MappedInputManager::Button::Right : MappedInputManager::Button::Left;
   const auto nextButton = swapFront ? MappedInputManager::Button::Left : MappedInputManager::Button::Right;
-  const bool prev =
-      tiltPrev ||
-      (usePress ? (input.wasPressed(MappedInputManager::Button::PageBack) || input.wasPressed(prevButton))
-                : (input.wasReleased(MappedInputManager::Button::PageBack) || input.wasReleased(prevButton)));
+  const bool frontPrev =
+      includeFrontLeftRight && (usePress ? input.wasPressed(prevButton) : input.wasReleased(prevButton));
+  const bool frontNext =
+      includeFrontLeftRight && (usePress ? input.wasPressed(nextButton) : input.wasReleased(nextButton));
+  const bool prev = tiltPrev || frontPrev ||
+                    (usePress ? input.wasPressed(MappedInputManager::Button::PageBack)
+                              : input.wasReleased(MappedInputManager::Button::PageBack));
   const bool powerTurn = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN &&
                          input.wasReleased(MappedInputManager::Button::Power);
-  const bool next = tiltNext || (usePress ? (input.wasPressed(MappedInputManager::Button::PageForward) || powerTurn ||
-                                             input.wasPressed(nextButton))
-                                          : (input.wasReleased(MappedInputManager::Button::PageForward) || powerTurn ||
-                                             input.wasReleased(nextButton)));
+  const bool next = tiltNext || powerTurn || frontNext ||
+                    (usePress ? input.wasPressed(MappedInputManager::Button::PageForward)
+                              : input.wasReleased(MappedInputManager::Button::PageForward));
   return {prev, next, tiltPrev || tiltNext};
 }
 

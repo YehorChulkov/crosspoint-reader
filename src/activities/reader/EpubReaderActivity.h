@@ -68,6 +68,11 @@ class EpubReaderActivity final : public Activity {
   // because no KOReader credentials are stored.
   bool launchKOReaderSync();
   void applyOrientation(uint8_t orientation);
+  // Step the reader font size by delta (-1 smaller / +1 larger), clamped to the
+  // SMALL..EXTRA_LARGE range (no wrap). Persists, reloads the (SD) font, and
+  // re-lays-out the current chapter, preserving the reading position. No-op at a
+  // clamp bound. Driven by the front Left/Right buttons in the reader.
+  void adjustFontSize(int delta);
   void toggleAutoPageTurn(uint8_t selectedPageTurnOption);
   void pageTurn(bool isForwardTurn);
   void loadCachedBookmarks();

@@ -32,6 +32,7 @@
 #include "QrDisplayActivity.h"
 #include "ReaderUtils.h"
 #include "RecentBooksStore.h"
+#include "SdCardFontSystem.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BleRadioRelief.h"
@@ -401,7 +402,29 @@ void EpubReaderActivity::loop() {
     return;
   }
 
-  const auto [prevTriggered, nextTriggered, fromTilt] = ReaderUtils::detectPageTurn(mappedInput);
+  // Front side buttons control font size while reading. They no longer turn pages
+  // here (paging stays on the dedicated side Up/Down buttons); a plain press —
+  // no long-press — steps the size. Physical-left decreases, physical-right
+  // increases. Mirror detectPageTurn's front-button orientation swap so "left"
+  // stays the user's physical-left button when the screen is rendered rotated.
+  {
+    const bool swapFront = mappedInput.isNavDirectionSwapped();
+    const auto decreaseBtn = swapFront ? MappedInputManager::Button::Right : MappedInputManager::Button::Left;
+    const auto increaseBtn = swapFront ? MappedInputManager::Button::Left : MappedInputManager::Button::Right;
+    if (mappedInput.wasPressed(decreaseBtn)) {
+      adjustFontSize(-1);
+      return;
+    }
+    if (mappedInput.wasPressed(increaseBtn)) {
+      adjustFontSize(1);
+      return;
+    }
+  }
+
+  // Front Left/Right excluded from paging (includeFrontLeftRight=false) — they are
+  // font-size controls above; the side Up/Down buttons still page.
+  const auto [prevTriggered, nextTriggered, fromTilt] =
+      ReaderUtils::detectPageTurn(mappedInput, /*includeFrontLeftRight=*/false);
   if (!prevTriggered && !nextTriggered) {
     return;
   }
@@ -731,6 +754,40 @@ void EpubReaderActivity::applyOrientation(const uint8_t orientation) {
     // Reset section to force re-layout in the new orientation.
     section.reset();
   }
+}
+
+void EpubReaderActivity::adjustFontSize(const int delta) {
+  const int current = SETTINGS.fontSize;
+  int next = current + delta;
+  if (next < CrossPointSettings::SMALL) next = CrossPointSettings::SMALL;
+  if (next > CrossPointSettings::EXTRA_LARGE) next = CrossPointSettings::EXTRA_LARGE;
+  if (next == current) return;  // Already at the min/max bound: no-op.
+
+  {
+    RenderLock lock(*this);
+    // Preserve current reading position so render() can re-anchor after the reflow
+    // (the cachedChapterTotalPageCount / cachedSpineIndex path in render() maps the
+    // old page onto the new pagination — the same mechanism applyOrientation uses).
+    if (section) {
+      cachedSpineIndex = currentSpineIndex;
+      cachedChapterTotalPageCount = section->pageCount;
+      nextPageNumber = section->currentPage;
+    }
+
+    SETTINGS.fontSize = static_cast<uint8_t>(next);
+    SETTINGS.saveToFile();
+
+    // Reload the SD-card font at the new size — the SD font manager keeps only the
+    // single point size closest to SETTINGS.fontSize resident, so getReaderFontId()
+    // would otherwise resolve to the stale size. No-op for built-in fonts (all four
+    // sizes are pre-inserted). Same call ReaderActivity::onEnter makes.
+    sdFontSystem.ensureLoaded(renderer);
+
+    // Drop the cached section so render() rebuilds this chapter at the new size.
+    section.reset();
+  }
+
+  requestUpdate();
 }
 
 void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption) {
