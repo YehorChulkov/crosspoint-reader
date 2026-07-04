@@ -1,0 +1,33 @@
+# R500 BLE presenter — M-item 1: BLE-alive light sleep (~1mA) sdkconfig options.
+#
+# REFERENCE ONLY — this file is deliberately NOT named `sdkconfig.defaults` or
+# `sdkconfig.defaults.lightsleep`, so PlatformIO/pioarduino does NOT auto-consume
+# it (that magic name would trigger a from-source framework rebuild). It records
+# exactly which ESP-IDF options the light-sleep path needs; wiring it into a real
+# from-source Arduino-ESP32 build is the remaining on-hardware step.
+#
+# The stock precompiled Arduino-ESP32 framework ships with CONFIG_PM_ENABLE and
+# CONFIG_FREERTOS_USE_TICKLESS_IDLE compiled OUT, which is exactly why the PoC had
+# to pin the CPU at full frequency (no PM lock to protect the BLE controller's
+# APB clock). Turning these on requires rebuilding the framework from source.
+
+# --- Power management: dynamic frequency scaling + automatic light sleep -------
+CONFIG_PM_ENABLE=y
+CONFIG_PM_DFS_INIT_AUTO=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+# Wake early enough that peripherals (and the BLE controller) are ready in time.
+CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3
+
+# --- Bluetooth controller: allow modem sleep so the radio idles between events -
+# Must use the main crystal (not the 32kHz path this board lacks) as the low-
+# power clock for the BLE modem-sleep, since the ESP32-C3 here runs on the
+# internal RC oscillator (CONFIG_RTC_CLK_SRC_INT_RC) with no external 32kHz xtal.
+CONFIG_BT_CTRL_MODEM_SLEEP=y
+CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
+CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
+
+# --- Keep peripherals powered across automatic light sleep ---------------------
+# Retain the RTC peripheral power domain so GPIO/timer wake sources survive light
+# sleep; without this, waking from a BLE interrupt is unreliable.
+CONFIG_PM_POWER_DOWN_PERIPHERAL_IN_LIGHT_SLEEP=n
+CONFIG_ESP_SLEEP_POWER_DOWN_FLASH=n

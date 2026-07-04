@@ -36,6 +36,18 @@
 #include "util/ButtonNavigator.h"
 #include "util/ScreenshotUtil.h"
 
+// M-version item 1 (SCAFFOLD): BLE-alive light sleep. Off by default; the
+// [env:lightsleep] build sets it to 1. When on, the loop lets the ESP-IDF power
+// manager run automatic light sleep (BLE radio stays alive, a remote keypress
+// wakes the CPU) instead of pinning full CPU frequency. REQUIRES a from-source
+// framework with CONFIG_PM_ENABLE + tickless idle — see README-R500-POC.md.
+#ifndef FREEINK_BLE_LIGHT_SLEEP
+#define FREEINK_BLE_LIGHT_SLEEP 0
+#endif
+#if FREEINK_BLE_LIGHT_SLEEP
+#include <esp_pm.h>
+#endif
+
 GfxRenderer renderer(display);
 MappedInputManager mappedInputManager(gpio, renderer);
 ActivityManager activityManager(renderer, mappedInputManager);
@@ -535,6 +547,32 @@ void setup() {
 
 namespace {
 
+#if FREEINK_BLE_LIGHT_SLEEP
+// M-item 1 SCAFFOLD. Enable automatic light sleep with the BLE radio kept alive
+// so an incoming HID report wakes the CPU, instead of pinning full frequency.
+// The BLE controller holds a PM lock across radio events (keeping the APB clock
+// pinned only when needed), so this both saves power AND avoids the connect-time
+// controller wedge the PoC worked around by staying at full freq.
+//
+// Against the STOCK precompiled Arduino-ESP32 framework CONFIG_PM_ENABLE is off,
+// so esp_pm_configure() returns ESP_ERR_NOT_SUPPORTED (logged) and the device
+// simply stays awake as before — i.e. this is inert, not harmful, until the
+// framework is rebuilt from source. See README-R500-POC.md "M-item 1" and
+// sdkconfig.lightsleep.defaults for the required options.
+void bleConfigureLightSleep() {
+  esp_pm_config_t pm = {};
+  pm.max_freq_mhz = getCpuFrequencyMhz();
+  pm.min_freq_mhz = HalPowerManager::LOW_POWER_FREQ;
+  pm.light_sleep_enable = true;
+  const esp_err_t err = esp_pm_configure(&pm);
+  if (err == ESP_OK) {
+    LOG_INF("BLE", "Light-sleep PM enabled (%d-%d MHz DFS + auto light sleep)", pm.min_freq_mhz, pm.max_freq_mhz);
+  } else {
+    LOG_ERR("BLE", "esp_pm_configure failed (%d): framework lacks CONFIG_PM_ENABLE — staying awake", (int)err);
+  }
+}
+#endif  // FREEINK_BLE_LIGHT_SLEEP
+
 // PoC BLE remote service: pump the HID host, auto-bond the first HID peripheral
 // when nothing is saved, and translate incoming keys into one-frame virtual
 // button edges (page turns + minimal nav). Returns true when a remote key was
@@ -615,6 +653,9 @@ void loop() {
     bleReadyAtMs = millis();
     if (bleReady) {
       LOG_INF("BLE", "HID host started; %d bonded device(s)", BleHid.pairedCount());
+#if FREEINK_BLE_LIGHT_SLEEP
+      bleConfigureLightSleep();
+#endif
     } else {
       LOG_ERR("BLE", "HID host failed to start (init returned false)");
     }
@@ -632,6 +673,9 @@ void loop() {
     bleReady = BleHid.begin("CrossPoint");
     LOG_INF("BLE", bleReady ? "BLE stack restored after chapter-build heap relief"
                             : "BLE restore FAILED after heap relief");
+#if FREEINK_BLE_LIGHT_SLEEP
+    if (bleReady) bleConfigureLightSleep();
+#endif
   }
 
   bool bleKeyThisFrame = false;
@@ -776,6 +820,15 @@ void loop() {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else if (bleReady) {
+#if FREEINK_BLE_LIGHT_SLEEP
+    // M-item 1: the ESP-IDF power manager owns CPU frequency + automatic light
+    // sleep while the BLE radio is up (the controller's PM lock pins the APB
+    // clock only across radio events, so there's no manual-downclock wedge to
+    // avoid). Don't pin frequency; idling here lets the framework enter light
+    // sleep (radio alive, ~1mA) between remote keypresses, and a HID report
+    // wakes the CPU. Requires the from-source PM framework (see top-of-file note).
+    delay(10);
+#else
     // ROOT-CAUSE FIX for the connect-time crash: the ESP32-C3 BLE controller
     // cannot tolerate a CPU/APB frequency change while it is active (this build
     // has CONFIG_PM_ENABLE off, so there's no PM lock to hold the clock). The
@@ -786,6 +839,7 @@ void loop() {
     // the PM framework; that's the M-version light-sleep path.
     powerManager.setPowerSaving(false);
     delay(10);
+#endif
   } else {
     if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
