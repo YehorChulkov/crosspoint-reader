@@ -33,6 +33,38 @@ class BleRadioRelief {
   static bool reinitPending();
   static void clearReinitPending();
 
+  // --- WiFi / BLE single-radio relief (network activities) ------------------
+  // The ESP32-C3 has ONE radio shared by WiFi and BLE, and the resident NimBLE
+  // stack holds ~30-40 KB of heap all session (min-free ~4 KB). Bringing WiFi up
+  // while BLE is resident faults the controller (heap + radio coexistence) — the
+  // device abort()s on the WiFi-selection menu and on softAP hotspot alike. So
+  // every activity that turns the WiFi radio on must free BLE first.
+  //
+  // releaseForNetwork(): idempotent FULL teardown (BleHid.end(), which frees the
+  // NimBLE heap and the radio) at full CPU frequency. Safe to call again while
+  // already released, so nested network sub-activities (e.g. WifiSelection under
+  // the web server) just no-op. ActivityManager calls this automatically right
+  // before entering any activity whose isNetworkActivity() is true — before that
+  // activity's first WiFi.mode()/begin()/softAP() — so the whole flow runs
+  // BLE-free.
+  //
+  // networkReleaseActive(): true from releaseForNetwork() until the matching
+  // restore. The main loop gates serviceBleRemote() (poll / auto-reconnect /
+  // scan) on this so NimBLE is never touched while the WiFi radio owns the chip.
+  // This is the load-bearing companion to the teardown: poll()'s auto-reconnect
+  // notifying the connect task and racing the teardown/WiFi is what the earlier
+  // reader-side relief crashed on, so it must be silenced for the whole session,
+  // not just at the moment of teardown.
+  //
+  // restoreAfterNetwork(): flags a re-init; the main loop brings BLE back up (in
+  // its own full-frequency context) once no network activity remains and the
+  // WiFi radio is off. Most network activities silentRestart() on exit, so BLE
+  // comes back via a fresh boot; this path covers the "backed out before WiFi
+  // came up" and the Settings > Network cases where there is no reboot.
+  static void releaseForNetwork();
+  static void restoreAfterNetwork();
+  static bool networkReleaseActive();
+
  private:
   bool released_ = false;
 };

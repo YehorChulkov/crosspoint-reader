@@ -14,6 +14,7 @@ class ClockSyncActivity final : public Activity {
   void onExit() override;
   void loop() override;
   bool skipLoopDelay() override { return true; }
+  bool isNetworkActivity() const override { return true; }
   void render(RenderLock&&) override;
 
  private:

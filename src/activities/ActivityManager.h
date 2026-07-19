@@ -102,6 +102,10 @@ class ActivityManager {
 
   bool preventAutoSleep() const;
   bool isReaderActivity() const;
+  // True while any activity on the stack (or the current one) turns WiFi on.
+  // Stack-aware so a network sub-activity keeps it true for its parent's whole
+  // session (e.g. WifiSelection under the web server, OTA, OPDS browse).
+  bool isNetworkActivity() const;
   bool skipLoopDelay() const;
   ScreenshotInfo getScreenshotInfo() const;
 

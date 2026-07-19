@@ -661,6 +661,19 @@ void loop() {
     }
   }
 
+  // --- WiFi / BLE single-radio arbitration ----------------------------------
+  // A network activity (WiFi join, hotspot, OTA, font/clock/KOReader sync, OPDS
+  // browse) freed the BLE stack on entry (ActivityManager -> releaseForNetwork)
+  // so WiFi could own the single C3 radio. Once no network activity remains, make
+  // sure the WiFi radio is fully off before the re-init path below brings BLE
+  // back — begin() must not run over a live WiFi radio. Most network activities
+  // silentRestart() on exit (BLE then re-inits on a fresh boot), so this only
+  // runs for the "backed out before WiFi came up" and Settings > Network cases.
+  if (BleRadioRelief::networkReleaseActive() && !activityManager.isNetworkActivity()) {
+    WiFi.mode(WIFI_OFF);
+    BleRadioRelief::restoreAfterNetwork();  // flags reinitPending, consumed just below
+  }
+
   // Bring BLE back after a reader chapter build released it for heap relief (see
   // BleRadioRelief). Runs here — main-loop context, full CPU freq — because the
   // controller can't tolerate begin() during a frequency change. NOT counted as
@@ -671,15 +684,19 @@ void loop() {
     BleRadioRelief::clearReinitPending();
     powerManager.setPowerSaving(false);
     bleReady = BleHid.begin("CrossPoint");
-    LOG_INF("BLE", bleReady ? "BLE stack restored after chapter-build heap relief"
-                            : "BLE restore FAILED after heap relief");
+    LOG_INF("BLE", bleReady ? "BLE stack restored after heap/radio relief"
+                            : "BLE restore FAILED after heap/radio relief");
 #if FREEINK_BLE_LIGHT_SLEEP
     if (bleReady) bleConfigureLightSleep();
 #endif
   }
 
   bool bleKeyThisFrame = false;
-  if (bleReady) {
+  // Suspend the whole BLE remote service while a network activity owns the radio:
+  // the stack is torn down (networkReleaseActive) so poll() must not run — its
+  // auto-reconnect would re-arm the connect task underneath WiFi and re-trigger
+  // the crash. Resumes automatically once BLE is restored above.
+  if (bleReady && !BleRadioRelief::networkReleaseActive()) {
     // Clear last frame's virtual edges, pump the host, and inject this frame's
     // remote key(s) — before the sleep/activity checks so a turn counts as activity.
     mappedInputManager.clearVirtualInput();

@@ -17,6 +17,7 @@
 #include "reader/ReaderActivity.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsActivity.h"
+#include "util/BleRadioRelief.h"
 #include "util/FullScreenMessageActivity.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
@@ -133,6 +134,10 @@ void ActivityManager::loop() {
       currentActivity = std::move(pendingActivity);
 
       lock.unlock();  // onEnter may acquire its own lock
+      // Single-radio C3: free the BLE stack before a network activity turns WiFi
+      // on (idempotent — nested network sub-activities no-op). Must precede
+      // onEnter(), which is where the first WiFi.mode() can fire.
+      if (currentActivity->isNetworkActivity()) BleRadioRelief::releaseForNetwork();
       currentActivity->onEnter();
 
       // onEnter may request another pending action, we will handle it in the next loop iteration
@@ -167,6 +172,7 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   } else {
     // No current activity, safe to launch immediately
     currentActivity = std::move(newActivity);
+    if (currentActivity->isNetworkActivity()) BleRadioRelief::releaseForNetwork();
     currentActivity->onEnter();
   }
 }
@@ -254,6 +260,12 @@ bool ActivityManager::isReaderActivity() const {
   return std::any_of(stackActivities.begin(), stackActivities.end(),
                      [](const auto& activity) { return activity->isReaderActivity(); }) ||
          (currentActivity && currentActivity->isReaderActivity());
+}
+
+bool ActivityManager::isNetworkActivity() const {
+  return std::any_of(stackActivities.begin(), stackActivities.end(),
+                     [](const auto& activity) { return activity->isNetworkActivity(); }) ||
+         (currentActivity && currentActivity->isNetworkActivity());
 }
 
 bool ActivityManager::skipLoopDelay() const { return currentActivity && currentActivity->skipLoopDelay(); }

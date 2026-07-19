@@ -44,6 +44,11 @@ class Activity {
   virtual bool skipLoopDelay() { return false; }
   virtual bool preventAutoSleep() { return false; }
   virtual bool isReaderActivity() const { return false; }
+  // True for any activity that turns the WiFi radio on. On the single-radio C3
+  // the resident BLE stack must be freed before WiFi comes up, so ActivityManager
+  // tears BLE down before entering one of these and the main loop keeps the BLE
+  // remote service suspended for its whole (possibly nested) lifetime.
+  virtual bool isNetworkActivity() const { return false; }
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
 
   // Start a new activity without destroying the current one
